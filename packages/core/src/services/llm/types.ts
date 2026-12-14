@@ -148,6 +148,7 @@ export interface LLMResponse {
   metadata?: {
     model?: string;
     tokens?: number;
+    usage?: { inputTokens: number | null; outputTokens: number | null; cachedInputTokens: number | null; totalTokens: number | null };
     finishReason?: string;
   };
 }
@@ -199,14 +200,14 @@ export interface ILLMService {
    * @throws {RequestConfigError} 当参数无效时
    * @throws {APIError} 当请求失败时
    */
-  sendMessage(messages: Message[], provider: string): Promise<string>;
+  sendMessage(messages: Message[], provider: string, options?: {signal?: AbortSignal; onStatus?: (status: string) => void}): Promise<string>;
 
   /**
    * 发送消息（结构化格式）
    * @throws {RequestConfigError} 当参数无效时
    * @throws {APIError} 当请求失败时
    */
-  sendMessageStructured(messages: Message[], provider: string): Promise<LLMResponse>;
+  sendMessageStructured(messages: Message[], provider: string, options?: {signal?: AbortSignal; onStatus?: (status: string) => void}): Promise<LLMResponse>;
 
 
 

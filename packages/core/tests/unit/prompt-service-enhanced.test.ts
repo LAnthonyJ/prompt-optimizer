@@ -154,6 +154,7 @@ describe('PromptService Enhanced Features', () => {
           },
         ],
         'test-model',
+        request,
       )
     })
 

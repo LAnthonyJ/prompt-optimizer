@@ -214,7 +214,8 @@ describe('OpenAIAdapter', () => {
       expect(response.reasoning).toBeUndefined();
       expect(response.metadata).toEqual({
         model: 'gpt-5-mini',
-        finishReason: 'stop'
+        finishReason: 'stop',
+        usage: { inputTokens: 10, outputTokens: 20, cachedInputTokens: null, totalTokens: 30 }
       });
     });
 

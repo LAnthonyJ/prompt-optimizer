@@ -226,6 +226,8 @@ export type {
 } from './constants/storage-keys'
 
 // UI function-mode types are defined alongside prompt service types.
+export * from './services/intent/service'
+export * from './services/intent/optimization'
 export type { FunctionMode } from './services/prompt/types'
 
 // Export error codes for internationalization | 导出错误代码用于国际化
@@ -296,3 +298,12 @@ export { VariableExtractionService, createVariableExtractionService } from './se
 export * from './services/variable-value-generation/types'
 export * from './services/variable-value-generation/errors'
 export { VariableValueGenerationService, createVariableValueGenerationService } from './services/variable-value-generation/service'
+
+export * from './services/intent/review-report'
+export * from './services/intent/fidelity'
+export * from './services/intent/candidate-selection'
+export * from './services/intent/selection-report'
+
+export * from './services/intent/trusted-state'
+export * from './services/intent/requirements'
+export { classifyAnswer } from './services/intent/input-boundaries'

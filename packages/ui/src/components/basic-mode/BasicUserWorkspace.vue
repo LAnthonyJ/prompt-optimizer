@@ -81,8 +81,8 @@
                         :template-label="t('promptOptimizer.templateLabel')"
                         :button-text="t('promptOptimizer.optimize')"
                         :loading-text="t('common.loading')"
-                        :loading="unwrappedLogicProps.isOptimizing"
-                        :disabled="unwrappedLogicProps.isOptimizing"
+                        :loading="unwrappedLogicProps.isOptimizing || intentLoading"
+                        :disabled="unwrappedLogicProps.isOptimizing || intentLoading"
                         :show-preview="false"
                         :show-analyze-button="!isCompact"
                         :analyze-loading="analyzing"
@@ -157,6 +157,23 @@
                             </NButton>
                         </template>
                     </InputPanelUI>
+                    <div v-if="logic.isOptimizing.value" role="status" class="p-2 text-sm">
+                      {{ logic.optimizationStatus.value }}
+                      <button type="button" class="ml-2 underline" @click="logic.cancelOptimize()">{{ t('intent.cancel') }}</button>
+                    </div>
+                    <FidelityReviewPanel :report="logic.fidelityReport.value" />
+                    <label class="block my-2 text-sm"><input v-model="multiCandidate" type="checkbox" :disabled="unwrappedLogicProps.isOptimizing || intentLoading" data-testid="multi-candidate-toggle" /> {{ t('stage4.enable') }}</label>
+                    <CandidateSelectionPanel :report="logic.selectionReport.value" />
+                    <IntentRecognitionPanel
+                        ref="intentPanelRef"
+                        :source="promptModel"
+                        :model-key="selectedOptimizeModelKeyModel"
+                        :llm="services?.llmService"
+                        :disabled="unwrappedLogicProps.isOptimizing || unwrappedLogicProps.isIterating"
+                        @ready="handleIntentReady"
+                        @busy="intentLoading = $event"
+                        @invalidate="logic.invalidateReview()"
+                    />
                     </div>
                 </TestSourceLinkedCard>
 
@@ -590,6 +607,9 @@ import { buildCompareEvaluationPayload } from '../../composables/prompt/compareE
 import { provideEvaluation } from '../../composables/prompt/useEvaluationContext'
 import { NButton, NCard, NFlex, NIcon, NText, NRadioGroup, NRadioButton, NTag } from 'naive-ui'
 import InputPanelUI from '../InputPanel.vue'
+import IntentRecognitionPanel from '../intent/IntentRecognitionPanel.vue'
+import FidelityReviewPanel from '../intent/FidelityReviewPanel.vue'
+import CandidateSelectionPanel from '../intent/CandidateSelectionPanel.vue'
 import PromptPanelUI from '../PromptPanel.vue'
 import WorkspaceUtilityMenu from '../common/WorkspaceUtilityMenu.vue'
 import ThemedTooltip from '../common/ThemedTooltip.vue'
@@ -621,7 +641,7 @@ import {
 } from '../../utils/testPanelVersion'
 import type { AppServices } from '../../types/services'
 import type { IteratePayload } from '../../types/workspace'
-import { applyPatchOperationsToText, type PatchOperation, type Template } from '@prompt-optimizer/core'
+import { applyPatchOperationsToText, type PatchOperation, type Template, type IntentOptimizationContext } from '@prompt-optimizer/core'
 import type { PersistedCompareSnapshotRoles } from '../../types/evaluation'
 import { useWorkspaceTestBatch } from '../../composables/workspaces/useWorkspaceTestBatch'
 
@@ -1104,6 +1124,10 @@ type PromptPanelExpose = {
   confirmDiscardChanges?: () => Promise<boolean>
 } | null
 const promptPanelRef = ref<PromptPanelExpose>(null)
+const intentPanelRef = ref<{ prepareOptimization: () => Promise<IntentOptimizationContext | null> } | null>(null)
+const multiCandidate=ref(false)
+watch(multiCandidate,()=>logic.invalidateReview(),{flush:'sync'})
+const intentLoading = ref(false)
 
 // 提示词摘要（折叠态显示）
 const promptSummary = computed(() => {
@@ -1383,9 +1407,15 @@ const ensureCompareEvaluationReady = (): boolean => {
 // ==================== 事件处理 ====================
 
 const handleOptimizeSafely = async () => {
+  if (intentLoading.value || logic.isOptimizing.value || logic.isIterating.value) return
   if (isCompact.value && promptPanelRef.value?.confirmDiscardChanges && !(await promptPanelRef.value.confirmDiscardChanges())) return
-  const pending = logic.handleOptimize()
-  await pending
+  const context = await intentPanelRef.value?.prepareOptimization()
+  if (context) await handleIntentReady(context)
+}
+const handleIntentReady = async (context: IntentOptimizationContext) => {
+  if (logic.isOptimizing.value || logic.isIterating.value) return
+  if (context.source !== logic.prompt.value || context.modelKey !== logic.selectedOptimizeModelKey.value) return
+  await logic.handleOptimize({ intentContext: context, multiCandidate: multiCandidate.value })
 }
 // 迭代优化
 const handleIterate = (payload: IteratePayload) => {

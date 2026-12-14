@@ -1,3 +1,11 @@
+# Intent-aware Prompt Optimizer
+
+**Personal experimental branch by Hangyuan Zhang** · [Implementation, frozen prompts and paired GSM8K results](intent-evaluation/README.md) · [Upstream base](https://github.com/linshenkx/prompt-optimizer/tree/v2.12.0)
+
+I added intent clarification and fidelity checks to the rewriting workflow. The original project documentation follows.
+
+---
+
 # Prompt Optimizer 🚀
 
 <div align="center">
@@ -505,4 +513,4 @@ If this project is helpful to you, please consider giving it a Star ⭐️
 
 - Submit an Issue
 - Create a Pull Request
-- Join the discussion group 
+- Join the discussion group

@@ -1,3 +1,5 @@
+import { runReviewedOptimization } from '../intent/fidelity';
+import { runCandidateSelection } from '../intent/candidate-selection';
 import {
   IPromptService,
   OptimizationRequest,
@@ -20,6 +22,7 @@ import {
   ServiceDependencyError,
 } from "./errors";
 import { TemplateProcessor, TemplateContext } from "../template/processor";
+import { applyIntentOptimization } from '../intent/optimization';
 
 /**
  * Default template IDs used by the system
@@ -155,7 +158,12 @@ export class PromptService implements IPromptService {
         return result.content;
       }
 
-      const result = await this.llmService.sendMessage(messages, request.modelKey);
+      if (request.intentContext) {
+        if(request.multiCandidate) return await runCandidateSelection(this.llmService,request.modelKey,request.intentContext,messages,request);
+        return await runReviewedOptimization(this.llmService, request.modelKey, request.intentContext,
+          options => this.llmService.sendMessage(messages, request.modelKey, options), request);
+      }
+      const result = await this.llmService.sendMessage(messages, request.modelKey, request);
 
       this.validateResponse(result, request.targetPrompt);
       // 注意：历史记录保存由UI层的historyManager.createNewChain方法处理
@@ -567,6 +575,18 @@ export class PromptService implements IPromptService {
         return;
       }
 
+      if (request.intentContext) {
+        // Publish only a reviewed result; never stream an unreviewed draft into history.
+        const content = request.multiCandidate
+          ? await runCandidateSelection(this.llmService,request.modelKey,request.intentContext,messages,request)
+          : await runReviewedOptimization(this.llmService, request.modelKey, request.intentContext,
+            options => this.llmService.sendMessage(messages, request.modelKey, options), request);
+        if(request.signal?.aborted) throw new Error('操作已取消');
+        callbacks.onToken(content);
+        await callbacks.onComplete({ content });
+        return;
+      }
+
       // 使用新的结构化流式响应
       await this.llmService.sendMessageStream(messages, request.modelKey, {
         onToken: callbacks.onToken,
@@ -845,6 +865,7 @@ export class PromptService implements IPromptService {
    * 验证优化请求参数
    */
   private validateOptimizationRequest(request: OptimizationRequest) {
+    if(request.multiCandidate && (request.optimizationMode!=='user'||!request.intentContext?.boundary||request.advancedContext||request.inputImages?.length)) throw new Error('多候选仅支持有V3上下文的Basic用户文本优化');
     if (!request.targetPrompt?.trim()) {
       throw new OptimizationError("", "Target prompt is required");
     }
@@ -956,7 +977,9 @@ export class PromptService implements IPromptService {
       );
     }
 
-    return TemplateProcessor.processTemplate(template, context);
+    return applyIntentOptimization(
+      TemplateProcessor.processTemplate(template, context), request.intentContext, request.targetPrompt, request.modelKey,
+    );
   }
 
   private splitMultimodalMessages(messages: Message[]): {

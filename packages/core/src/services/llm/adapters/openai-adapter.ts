@@ -1,3 +1,4 @@
+import { recoveryFetch, requestContexts } from './recovery-fetch'
 import OpenAI from 'openai'
 import { AbstractTextProviderAdapter } from './abstract-adapter'
 import { APIError } from '../errors'
@@ -845,7 +846,7 @@ export class OpenAIAdapter extends AbstractTextProviderAdapter {
    */
   // NOTE: protected so OpenAI-compatible providers (e.g. Ollama) can tweak auth/baseURL
   // without re-implementing the whole chat/stream/tool plumbing.
-  protected createOpenAIInstance(config: TextModelConfig, isStream: boolean = false): OpenAI {
+  protected createOpenAIInstance(config: TextModelConfig, _isStream: boolean = false): OpenAI {
     const apiKey = config.connectionConfig.apiKey || ''
     const hasApiKey = typeof apiKey === 'string' && apiKey.trim().length > 0
 
@@ -856,7 +857,7 @@ export class OpenAIAdapter extends AbstractTextProviderAdapter {
     }
 
     // 创建OpenAI实例配置
-    const defaultTimeout = isStream ? 90000 : 60000
+    const defaultTimeout = 90000
     const timeout =
       config.paramOverrides?.timeout !== undefined
         ? (config.paramOverrides.timeout as number)
@@ -866,7 +867,7 @@ export class OpenAIAdapter extends AbstractTextProviderAdapter {
       apiKey: apiKey,
       baseURL: processedBaseURL,
       timeout: timeout,
-      maxRetries: isStream ? 2 : 3
+      maxRetries: 0
     }
 
     const customDefaultHeaders = this.getCustomDefaultHeaders(config)
@@ -905,6 +906,17 @@ export class OpenAIAdapter extends AbstractTextProviderAdapter {
 
         return runtimeFetch(input, init)
       }
+    }
+
+    if (runtimeFetch) {
+      const rawFetch = sdkConfig.fetch ?? runtimeFetch
+      const isKimi = /(?:moonshot\.cn|moonshot\.ai|kimi\.com)(?:[/:]|$)/i.test(processedBaseURL || '')
+      const context = requestContexts.get(config)
+      const controlledFetch = recoveryFetch(rawFetch, `${processedBaseURL}:${config.id}`, isKimi ? 21000 : 0, 120000, context?.onStatus)
+      sdkConfig.fetch = (input: RequestInfo | URL, init?: RequestInit) => controlledFetch(input, {
+        ...init,
+        signal: context?.signal ? AbortSignal.any([context.signal, ...(init?.signal ? [init.signal] : [])]) : init?.signal,
+      })
     }
 
     // 浏览器环境检测
@@ -1175,7 +1187,13 @@ export class OpenAIAdapter extends AbstractTextProviderAdapter {
       reasoning: reasoning || undefined,
       metadata: {
         model: modelId,
-        finishReason: choice.finish_reason || undefined
+        finishReason: choice.finish_reason || undefined,
+        usage: {
+          inputTokens: response.usage?.prompt_tokens ?? null,
+          outputTokens: response.usage?.completion_tokens ?? null,
+          cachedInputTokens: response.usage?.prompt_cache_hit_tokens ?? response.usage?.prompt_tokens_details?.cached_tokens ?? null,
+          totalTokens: response.usage?.total_tokens ?? null,
+        }
       }
     }
   }

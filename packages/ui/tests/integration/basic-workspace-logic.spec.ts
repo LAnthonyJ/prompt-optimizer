@@ -224,6 +224,63 @@ describe('Basic workspace logic (smoke)', () => {
     expect(sessionStore.chainId).toBe('chain-1')
     expect(sessionStore.versionId).toBeTruthy()
     expect(saveSession).toHaveBeenCalledTimes(1)
+    // A failed fidelity pass must not replace the last successful workspace or history.
+    promptService.optimizePromptStream.mockImplementationOnce(async (_request: any, handlers: any) => {
+      handlers.onToken('unreviewed draft')
+      throw new Error('review failed')
+    })
+    await logic.handleOptimize({intentContext: {} as any})
+    expect(sessionStore.optimizedPrompt).toBe('optimized prompt')
+    expect(sessionStore.reasoning).toBe('reason')
+    expect(sessionStore.chainId).toBe('chain-1')
+    expect(historyManager.createNewChain).toHaveBeenCalledTimes(1)
+    promptService.optimizePromptStream.mockImplementationOnce(async (request: any) => {
+      await new Promise<void>((_resolve, reject) => request.signal.addEventListener('abort', () => reject(new Error('cancelled')), {once:true}))
+    })
+    const pending = logic.handleOptimize({intentContext: {} as any})
+    logic.cancelOptimize()
+    await pending
+    expect(sessionStore.optimizedPrompt).toBe('optimized prompt')
+    expect(historyManager.createNewChain).toHaveBeenCalledTimes(1)
+    expect(logic.isOptimizing.value).toBe(false)
+    const passedReport = {
+      version:1,source:sessionStore.prompt,modelKey:sessionStore.selectedOptimizeModelKey,templateId:sessionStore.selectedTemplateId,
+      startedAt:1,finishedAt:2,status:'passed',revisions:0,calls:2,rounds:[],changes:[],answers:[],summary:'初稿通过，未修订',finalPrompt:'reviewed output'
+    }
+    promptService.optimizePromptStream.mockImplementationOnce(async (request: any, handlers: any) => {
+      request.onReview(passedReport)
+      handlers.onToken('reviewed output')
+      await handlers.onComplete()
+    })
+    await logic.handleOptimize({intentContext: {} as any})
+    expect(logic.fidelityReport.value).toMatchObject({status:'passed',calls:2})
+    expect(historyManager.createNewChain.mock.calls[1][0].metadata.fidelityReport).toEqual(passedReport)
+    const recorded = {...historyManager.createNewChain.mock.calls[1][0],chainId:'chain-1'}
+    logic.handleSwitchVersion(recorded)
+    expect(logic.fidelityReport.value?.finalPrompt).toBe('reviewed output')
+    logic.handleSwitchVersion({...recorded,metadata:undefined})
+    expect(logic.fidelityReport.value).toBeNull()
+    logic.handleSwitchVersion({...recorded,optimizedPrompt:'manually changed'})
+    expect(logic.fidelityReport.value).toBeNull()
+    logic.handleSwitchVersion(recorded)
+    sessionStore.updatePrompt('new input')
+    expect(logic.fidelityReport.value).toBeNull()
+    promptService.optimizePromptStream.mockImplementationOnce(async (request: any, handlers: any) => {
+      request.onReview({...passedReport,source:'unrelated input'})
+      handlers.onToken('foreign result')
+      await handlers.onComplete()
+    })
+    await logic.handleOptimize({intentContext: {} as any})
+    expect(sessionStore.optimizedPrompt).toBe('reviewed output')
+    expect(historyManager.createNewChain).toHaveBeenCalledTimes(2)
+    promptService.optimizePromptStream.mockImplementationOnce(async (request: any) => {
+      request.onReview({...passedReport,source:'new input',status:'timeout',errorCode:'budget_exhausted',finalPrompt:undefined})
+      throw new Error('workflow budget exhausted')
+    })
+    await logic.handleOptimize({intentContext: {} as any})
+    expect(logic.fidelityReport.value?.status).toBe('timeout')
+    expect(sessionStore.optimizedPrompt).toBe('reviewed output')
+    expect(historyManager.createNewChain).toHaveBeenCalledTimes(2)
   })
 
   it('saves the session after persisting a local edit version', async () => {

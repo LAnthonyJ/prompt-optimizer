@@ -11,7 +11,7 @@
  * @param optimizationMode - 优化模式（'system' | 'user'）
  * @param templateType - 优化模板类型（'optimize' | 'userOptimize'）
  */
-import { ref, computed, watch, type Ref, type ComputedRef } from 'vue'
+import { ref, computed, watch, getCurrentScope, onScopeDispose, type Ref, type ComputedRef } from 'vue'
 import type { AppServices } from '../../types/services'
 import type {
   OptimizationRequest,
@@ -21,6 +21,7 @@ import type {
   PromptRecordType,
   PromptSessionOrigin,
 } from '@prompt-optimizer/core'
+import { fidelityReportSchema, candidateSelectionReportSchema, type CandidateSelectionReport, type FidelityReport } from '@prompt-optimizer/core'
 import { v4 as uuidv4 } from 'uuid'
 import { useToast } from '../ui/useToast'
 import { useI18n } from 'vue-i18n'
@@ -81,6 +82,16 @@ export function useBasicWorkspaceLogic(options: UseBasicWorkspaceLogicOptions) {
   const { t } = useI18n()
 
   // 过程态状态
+  const fidelityReport = ref<FidelityReport | null>(null)
+  const selectionReport = ref<CandidateSelectionReport | null>(null)
+  let reviewEpoch = 0
+  const optimizationStatus = ref('')
+  let optimizationController: AbortController | undefined
+  let reviewedRun=false, publishingReviewedResult=false
+  const cancelOptimize = () => optimizationController?.abort()
+  const invalidateReview = () => { cancelOptimize(); reviewEpoch++; fidelityReport.value=null; selectionReport.value=null }
+  if (getCurrentScope()) onScopeDispose(cancelOptimize)
+  watch(() => [sessionStore.prompt, sessionStore.selectedOptimizeModelKey, sessionStore.selectedTemplateId], invalidateReview, {flush: 'sync'})
   const isOptimizing = ref(false)
   const isIterating = ref(false)
 
@@ -160,7 +171,7 @@ export function useBasicWorkspaceLogic(options: UseBasicWorkspaceLogicOptions) {
   /**
    * 1. 优化提示词
    */
-  const handleOptimize = async () => {
+  const handleOptimize = async (extras: Pick<OptimizationRequest, 'intentContext'|'multiCandidate'> = {}) => {
     if (!prompt.value?.trim() || isOptimizing.value) return
 
     const promptService = services.value?.promptService
@@ -181,10 +192,20 @@ export function useBasicWorkspaceLogic(options: UseBasicWorkspaceLogicOptions) {
       return
     }
 
+    const previousResult = { optimizedPrompt: optimizedPrompt.value, reasoning: optimizedReasoning.value, chainId: sessionStore.chainId, versionId: sessionStore.versionId }
+    const sourceSnapshot = prompt.value
+    const reviewRun = ++reviewEpoch
+    fidelityReport.value = null
+    selectionReport.value = null
+    let candidate = '', candidateReasoning = ''
+    const reviewed = !!extras.intentContext
+    reviewedRun=reviewed
+    optimizationController = reviewed ? new AbortController() : undefined
+    optimizationStatus.value = reviewed ? '正在生成并校验；通常增加1次评审调用，修订时最多增加3次调用' : ''
     isOptimizing.value = true
 
     // 新优化会重置当前历史链，但保留 session 的来源资产坐标，供新历史链回溯收藏来源。
-    sessionStore.updateOptimizedResult({
+    if (!reviewed) sessionStore.updateOptimizedResult({
       optimizedPrompt: '',
       reasoning: '',
       chainId: '',
@@ -196,17 +217,39 @@ export function useBasicWorkspaceLogic(options: UseBasicWorkspaceLogicOptions) {
         optimizationMode,
         targetPrompt: prompt.value,
         templateId,
-        modelKey
+        modelKey,
+        ...extras,
+        ...(extras.multiCandidate ? { onSelection: (report: CandidateSelectionReport) => {
+          if(reviewRun!==reviewEpoch || sourceSnapshot!==prompt.value || modelKey!==selectedOptimizeModelKey.value || templateId!==selectedTemplateId.value)return
+          const parsed=candidateSelectionReportSchema.safeParse(report)
+          if(parsed.success && parsed.data.source===sourceSnapshot && parsed.data.modelKey===modelKey && parsed.data.templateId===templateId)selectionReport.value=parsed.data
+        }} : {}),
+        ...(reviewed ? { signal: optimizationController?.signal, onStatus: (text: string) => { if (reviewRun === reviewEpoch && isOptimizing.value) optimizationStatus.value = text }, onReview: (report: FidelityReport) => {
+          if (reviewRun === reviewEpoch && sourceSnapshot === prompt.value && selectedOptimizeModelKey.value === modelKey && selectedTemplateId.value === templateId) {
+            const parsed = fidelityReportSchema.safeParse(report)
+            if (parsed.success && parsed.data.source === sourceSnapshot && parsed.data.modelKey === modelKey && parsed.data.templateId === templateId) fidelityReport.value = parsed.data
+          }
+        } } : {})
       }
 
       await promptService.optimizePromptStream(request, {
         onToken: (token: string) => {
-          optimizedPrompt.value += token
+          if (reviewed) candidate += token
+          else optimizedPrompt.value += token
         },
         onReasoningToken: (token: string) => {
-          optimizedReasoning.value += token
+          if (reviewed) candidateReasoning += token
+          else optimizedReasoning.value += token
         },
         onComplete: async () => {
+          if (reviewed) {
+            if (reviewRun !== reviewEpoch || optimizationController?.signal.aborted || prompt.value !== sourceSnapshot || selectedOptimizeModelKey.value !== modelKey || selectedTemplateId.value !== templateId) throw new Error('输入、模型或模板已改变，未提交旧结果。')
+            if (!fidelityReport.value || !['passed','repaired'].includes(fidelityReport.value.status) || fidelityReport.value.finalPrompt !== candidate) throw new Error('缺少与结果匹配的评审报告，未提交候选。')
+            if(extras.multiCandidate && (!selectionReport.value || !['selected','kept_original'].includes(selectionReport.value.status) || selectionReport.value.finalPrompt!==candidate))throw new Error('缺少与结果匹配的候选筛选报告')
+            publishingReviewedResult=true
+            try { sessionStore.updateOptimizedResult({ optimizedPrompt: candidate, reasoning: candidateReasoning, chainId: '', versionId: '' }) }
+            finally { publishingReviewedResult=false }
+          }
           const historyManager = services.value?.historyManager
           if (historyManager) {
             try {
@@ -220,11 +263,14 @@ export function useBasicWorkspaceLogic(options: UseBasicWorkspaceLogicOptions) {
                 timestamp: Date.now(),
                 metadata: withHistorySourceBindingMetadata({
                   optimizationMode,
-                  functionMode: 'basic'
+                  functionMode: 'basic',
+                  ...(selectionReport.value ? { candidateSelection: selectionReport.value } : {}),
+                  ...(extras.intentContext ? { intentContext: extras.intentContext, ...(fidelityReport.value ? { fidelityReport: fidelityReport.value } : {}) } : {})
                 }, sessionStore)
               }
 
               const chain = await historyManager.createNewChain(recordData)
+              if (reviewed && reviewRun !== reviewEpoch) return
               currentChainId.value = chain.chainId
               currentVersions.value = chain.versions
               currentVersionId.value = chain.currentRecord.id
@@ -272,6 +318,8 @@ export function useBasicWorkspaceLogic(options: UseBasicWorkspaceLogicOptions) {
         }
       })
     } catch (error) {
+      if (reviewed && reviewRun === reviewEpoch) sessionStore.updateOptimizedResult(previousResult)
+      if (optimizationController?.signal.aborted) { toast.warning(t('intent.cancelled')); return }
       const fallback = t('toast.error.optimizeFailed')
       const detail = getI18nErrorMessage(error, fallback)
       if (detail === fallback) {
@@ -280,6 +328,8 @@ export function useBasicWorkspaceLogic(options: UseBasicWorkspaceLogicOptions) {
         toast.error(`${fallback}: ${detail}`)
       }
     } finally {
+      optimizationController = undefined
+      optimizationStatus.value = ''
       isOptimizing.value = false
     }
   }
@@ -503,13 +553,29 @@ export function useBasicWorkspaceLogic(options: UseBasicWorkspaceLogicOptions) {
   /**
    * 4. 切换版本
    */
+  const restoreReview = (version?: PromptRecord) => {
+    const selected=candidateSelectionReportSchema.safeParse(version?.metadata?.candidateSelection)
+    selectionReport.value=selected.success && version && ['selected','kept_original'].includes(selected.data.status)
+      && selected.data.finalPrompt===version.optimizedPrompt && selected.data.source===version.originalPrompt && selected.data.modelKey===version.modelKey && selected.data.templateId===version.templateId ? selected.data : null
+    const parsed = fidelityReportSchema.safeParse(version?.metadata?.fidelityReport)
+    fidelityReport.value = parsed.success && version && ['passed','repaired'].includes(parsed.data.status)
+      && parsed.data.finalPrompt === version.optimizedPrompt && parsed.data.source === version.originalPrompt
+      && parsed.data.modelKey === version.modelKey && parsed.data.templateId === version.templateId ? parsed.data : null
+  }
+  watch(() => sessionStore.optimizedPrompt, () => {
+    if(isOptimizing.value&&reviewedRun&&!publishingReviewedResult)invalidateReview()
+    else if(!isOptimizing.value){reviewEpoch++;fidelityReport.value=null;selectionReport.value=null}
+  }, {flush:'sync'})
+
   const handleSwitchVersion = (version: PromptRecord) => {
+    cancelOptimize(); reviewEpoch++
     if (!version?.id) return
 
     optimizedPrompt.value = version.optimizedPrompt || ''
     optimizedReasoning.value = ''
     currentVersionId.value = version.id
     currentChainId.value = version.chainId || currentChainId.value || sessionStore.chainId || ''
+    restoreReview(version)
 
     sessionStore.updateOptimizedResult({
       optimizedPrompt: version.optimizedPrompt || '',
@@ -526,6 +592,7 @@ export function useBasicWorkspaceLogic(options: UseBasicWorkspaceLogicOptions) {
    *   避免继续继承某个版本上的 iterationNote 等元信息
    */
   const handleSwitchToV0 = (version: PromptRecord) => {
+    invalidateReview()
     if (!version?.id || !version.originalPrompt) return
 
     optimizedPrompt.value = version.originalPrompt
@@ -566,6 +633,7 @@ export function useBasicWorkspaceLogic(options: UseBasicWorkspaceLogicOptions) {
       currentVersions.value = chain.versions
       currentChainId.value = chain.chainId
       currentVersionId.value = sessionStore.versionId || chain.currentRecord.id
+      restoreReview(chain.versions.find(v => v.id === currentVersionId.value))
     } catch (error) {
       console.error('[useBasicWorkspaceLogic] Failed to load versions:', error)
       currentVersions.value = []
@@ -590,6 +658,7 @@ export function useBasicWorkspaceLogic(options: UseBasicWorkspaceLogicOptions) {
    * - 清空当前历史链，避免旧 chain/version 继续影响下方版本区和右侧测试区
    */
   const handleAnalyze = () => {
+    invalidateReview()
     if (!prompt.value?.trim()) return
 
     const virtualV0Id = uuidv4()
@@ -618,6 +687,7 @@ export function useBasicWorkspaceLogic(options: UseBasicWorkspaceLogicOptions) {
   }
 
   const clearContent = () => {
+    invalidateReview()
     sessionStore.clearContent()
     currentChainId.value = ''
     currentVersions.value = []
@@ -647,6 +717,11 @@ export function useBasicWorkspaceLogic(options: UseBasicWorkspaceLogicOptions) {
 
     // 过程态
     isOptimizing,
+    optimizationStatus,
+    fidelityReport,
+    selectionReport,
+    invalidateReview,
+    cancelOptimize,
     isIterating,
 
     // 历史管理

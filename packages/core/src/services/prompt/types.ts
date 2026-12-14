@@ -78,11 +78,18 @@ export type ImageSubMode = "text2image" | "image2image" | "multiimage"; // 图�
  * 优化请求接口
  */
 export interface OptimizationRequest {
+  multiCandidate?: boolean;
+  onSelection?: (report: import('../intent/selection-report').CandidateSelectionReport) => void;
+  signal?: AbortSignal;
+  onStatus?: (status: string) => void;
+  onReview?: (report: import('../intent/review-report').FidelityReport) => void;
+  workflowBudgetMs?: number;
   optimizationMode: OptimizationMode;
   targetPrompt: string; // 待优化的提示词
   templateId?: string;
   modelKey: string;
   inputImages?: ImageInputRef[];
+  intentContext?: import('../intent/optimization').IntentOptimizationContext;
   // 🆕 上下文模式（用于变量替换策略）
   contextMode?: import("../context/types").ContextMode;
   // 新增：高级模式上下文（可选，保持向后兼容）

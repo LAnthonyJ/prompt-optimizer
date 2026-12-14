@@ -8,6 +8,7 @@ import testing from './testing'
 import context from './context'
 import image from './image'
 import errors from './errors'
+import intent from './intent'
 
 const messages = {
   ...workspace,
@@ -20,6 +21,7 @@ const messages = {
   ...context,
   ...image,
   ...errors,
+  ...intent,
 } as const;
 
 export default messages;

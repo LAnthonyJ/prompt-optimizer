@@ -1,3 +1,4 @@
+import { requestContexts } from './adapters/recovery-fetch';
 import type {
   ILLMService,
   Message,
@@ -79,7 +80,7 @@ export class LLMService implements ILLMService {
   /**
    * 发送消息（结构化格式）
    */
-  async sendMessageStructured(messages: Message[], provider: string): Promise<LLMResponse> {
+  async sendMessageStructured(messages: Message[], provider: string, options: {signal?: AbortSignal; onStatus?: (status: string) => void} = {}): Promise<LLMResponse> {
     try {
       if (!provider) {
         throw new RequestConfigError('Model provider cannot be empty');
@@ -98,10 +99,17 @@ export class LLMService implements ILLMService {
 
       const runtimeConfig = this.prepareRuntimeConfig(modelConfig);
 
+      requestContexts.set(runtimeConfig, options);
+      if (options.signal?.aborted) throw new Error("操作已取消");
       // 使用 Adapter 发送消息
       return await adapter.sendMessage(messages, runtimeConfig);
 
     } catch (error: any) {
+      if (options.signal?.aborted) throw new APIError('操作已取消，结果未确认，可能产生费用。');
+      if (error?.status === 429) throw new APIError('请求频率受限，等待恢复失败，请稍后重试。');
+      if (error?.name === 'APIConnectionError' || error?.name === 'APIConnectionTimeoutError') {
+        throw new APIError('请求中断或超时，结果未确认，可能产生费用；请手动重试。');
+      }
       if (error instanceof RequestConfigError || error instanceof APIError) {
         throw error;
       }
@@ -112,8 +120,8 @@ export class LLMService implements ILLMService {
   /**
    * 发送消息（传统格式，只返回主要内容）
    */
-  async sendMessage(messages: Message[], provider: string): Promise<string> {
-    const response = await this.sendMessageStructured(messages, provider);
+  async sendMessage(messages: Message[], provider: string, options: {signal?: AbortSignal; onStatus?: (status: string) => void} = {}): Promise<string> {
+    const response = await this.sendMessageStructured(messages, provider, options);
     
     // 只返回主要内容，不包含推理内容
     // 如果需要推理内容，请使用 sendMessageStructured 方法
