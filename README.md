@@ -1,8 +1,10 @@
 # Intent-aware Prompt Optimizer
 
-**Personal experimental branch by Hangyuan Zhang** · [Implementation, frozen prompts and paired GSM8K results](intent-evaluation/README.md) · [Upstream base](https://github.com/linshenkx/prompt-optimizer/tree/v2.12.0)
+**Personal experimental branch by Hangyuan Zhang** · [Project overview and code](intent-evaluation/README.md) · [Upstream base](https://github.com/linshenkx/prompt-optimizer/tree/v2.12.0)
 
-I added intent clarification and fidelity checks to the rewriting workflow. The original project documentation follows.
+I built an agent that asks for clarification when a request is ambiguous and checks whether the rewrite preserves the user's requirements. With the rewritten prompt, DeepSeek Flash answered **1,254 of 1,319 GSM8K questions correctly (95.07%)**.
+
+The original project documentation follows.
 
 ---
 
